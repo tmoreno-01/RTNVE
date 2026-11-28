@@ -53,6 +53,9 @@ $files = @(
     "scripts/17_Run_Highercar_900P_Comparison.ps1",
     "17_RENDER_HIGHERCAR_900P_COMPARISON_SUITE.bat",
     "18_RENDER_HIGHERCAR_720P_300F_TRIPLET.bat",
+    "benchmarks/stability_200_triplet.py",
+    "scripts/19_Run_Stability_200_Triplet.ps1",
+    "19_RENDER_STABILITY_200F_TRIPLET.bat",
     "00_UPDATE_RTNVE.bat"
 )
 Write-Host ""
