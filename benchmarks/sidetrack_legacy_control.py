@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
+import threading
 import socket
 import subprocess
 import sys
@@ -17,8 +19,41 @@ def request(port,path,payload=None,timeout=30):
     data=None if payload is None else json.dumps(payload).encode("utf-8")
     req=urllib.request.Request(f"http://127.0.0.1:{port}/sdapi/v1/{path}",
         data=data,headers={"Content-Type":"application/json"})
-    with urllib.request.urlopen(req,timeout=timeout) as response:
+    # Never route local render requests through a configured HTTP proxy.
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req,timeout=timeout) as response:
         return json.load(response)
+
+def relay_console(proc,log):
+    """Stream child output, including carriage-return progress, to log and console."""
+    for line in proc.stdout:
+        log.write(line)
+        log.flush()
+        try:
+            print(line,end="",flush=True)
+        except UnicodeEncodeError:
+            encoding=sys.stdout.encoding or "utf-8"
+            print(line.encode(encoding,errors="replace").decode(encoding),end="",flush=True)
+
+def monitor_render(port,stop,proc):
+    started=time.monotonic()
+    while not stop.wait(5):
+        if proc.poll() is not None:
+            return
+        elapsed=int(time.monotonic()-started)
+        try:
+            data=request(port,"progress?skip_current_image=true",timeout=4)
+            state=data.get("state",{})
+            steps=state.get("sampling_steps",0)
+            step=state.get("sampling_step",0)
+            job=state.get("job") or ""
+            if steps and (job or step):
+                percent=float(data.get("progress",0))*100
+                print(f"[24C] {percent:.1f}% | denoising {step}/{steps} | elapsed {elapsed}s | {job}",flush=True)
+            else:
+                print(f"[24C] Render request active; awaiting denoising or video encoding | elapsed {elapsed}s",flush=True)
+        except (OSError,ValueError) as exc:
+            print(f"[24C] Progress endpoint unavailable ({type(exc).__name__}); request still active | elapsed {elapsed}s",flush=True)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -35,8 +70,8 @@ def main():
             raise RuntimeError("Diagnostic port already in use. Close other diagnostic server.")
     a.out.mkdir(parents=True,exist_ok=True)
     dest=a.out/"RTNVE_24C_original_a1111_sidetrack_100f_1280x720_seed114.mp4"
-    args=[str(exe),str(a.root/"launch.py"),"--nowebui","--api","--skip-prepare-environment",
-          "--xformers","--port",str(a.port),"--ckpt-dir",str(a.checkpoint.parent)]
+    args=[str(exe),"-u",str(a.root/"launch.py"),"--nowebui","--api","--skip-prepare-environment",
+          "--xformers","--server-name","127.0.0.1","--port",str(a.port),"--ckpt-dir",str(a.checkpoint.parent)]
     generation_dir=(a.out/"a1111_generated").resolve()
     generation_dir.mkdir(exist_ok=True)
     payload=dict(prompt=SIDETRACK,negative_prompt=NEGATIVE,seed=114,steps=20,cfg_scale=5,
@@ -57,8 +92,18 @@ def main():
     def mp4s():
         return list({f.resolve() for root in output_roots for f in root.rglob("*.mp4")})
     before={str(f):f.stat().st_mtime_ns for f in mp4s()}
-    with (a.out/"a1111_console.log").open("wb") as log:
-        proc=subprocess.Popen(args,cwd=str(a.root),stdout=log,stderr=subprocess.STDOUT)
+    env=os.environ.copy()
+    env["PYTHONUNBUFFERED"]="1"
+    env["PYTHONIOENCODING"]="utf-8"
+    # launch.py also reads COMMANDLINE_ARGS; use only the explicit local arguments above.
+    env.pop("COMMANDLINE_ARGS",None)
+    with (a.out/"a1111_console.log").open("w",encoding="utf-8",buffering=1) as log:
+        proc=subprocess.Popen(args,cwd=str(a.root),env=env,stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",bufsize=1)
+        relay=threading.Thread(target=relay_console,args=(proc,log),daemon=True)
+        relay.start()
+        stop=threading.Event()
+        monitor=None
         try:
             deadline=time.monotonic()+360
             while True:
@@ -76,7 +121,14 @@ def main():
                 raise RuntimeError("Original sampler unavailable")
             print("A1111 ready. Rendering original Sidetrack control at 1280x720.",flush=True)
             manifest["status"]="rendering";write_json(a.out/"legacy_manifest.json",manifest)
-            result=request(a.port,"txt2img",payload,timeout=7200)
+            monitor=threading.Thread(target=monitor_render,args=(a.port,stop,proc),daemon=True)
+            monitor.start()
+            try:
+                result=request(a.port,"txt2img",payload,timeout=7200)
+            finally:
+                stop.set()
+                monitor.join(timeout=6)
+            print("[24C] Generation request finished; validating saved video.",flush=True)
             info=result.get("info","")
             (a.out/"a1111_generation_info.txt").write_text(str(info),encoding="utf-8")
             # AnimateDiff can return an MP4 or save it to its own output tree.
@@ -109,11 +161,15 @@ def main():
             write_json(a.out/"legacy_manifest.json",manifest)
             raise
         finally:
+            stop.set()
             # Shut down only the server we launched.
             if proc.poll() is None:
                 proc.terminate()
                 try: proc.wait(timeout=20)
                 except subprocess.TimeoutExpired: proc.kill();proc.wait()
+            relay.join(timeout=10)
+            if not relay.is_alive():
+                proc.stdout.close()
 
 if __name__=="__main__":
     main()
