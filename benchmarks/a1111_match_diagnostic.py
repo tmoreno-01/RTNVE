@@ -12,14 +12,13 @@ from reference_match_triplet import encode_static,emphasis_parts,write_json,WIDT
 from stability_200_triplet import render_pass,planned_calls
 from favourite_300_triplet import configuration_report
 
-# Provisional original medium-angle reference from saved A1111 UI configuration.
-# LoRA tags deliberately excluded. Change only this shared reference to compare another clip.
-PROMPT="people walking, cars driving,( medium angle view of people walking around new york city, cctv:1.4),  shattering, ripping apart, glass shattering,"
-NEGATIVE="nsfw"
-SEED,CFG,OVERLAP,FRAMES,STEPS=1223,6.,6,100,20
+# Exact Sidetrack MP4 comment metadata, excluding the inactive LoRA tag.
+PROMPT="strange looking people, cars driving,( High angle view of people walking around new york city, cctv:1.2),  shattering, ripping apart, destruction, leaves, plants growing, tearing"
+NEGATIVE="nsfw, naked, duplicates, zoom, pan"
+SEED,CFG,OVERLAP,FRAMES,STEPS=114,5.,4,100,20
 
 def preset(name,kdiff=False,frame_noise=False,native_emphasis=False):
-    return dict(name=name,source="original medium-angle reference",prompt=PROMPT,negative=NEGATIVE,
+    return dict(name=name,source="sidetrack(2).mp4",original_lora_tag="shatterAnimatediff_v10:0.65",original_size=[720,1280],prompt=PROMPT,negative=NEGATIVE,
         seed=SEED,guidance=CFG,overlap=OVERLAP,frames=FRAMES,steps=STEPS,width=WIDTH,height=HEIGHT,
         fps=FPS,context=WINDOW,stride=STRIDE,loop=LOOP,dynamic_conditioning=False,
         weighted_temporal_fusion=False,kdiff=kdiff,frame_noise=frame_noise,native_emphasis=native_emphasis,
@@ -159,7 +158,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--checkpoint",required=True,type=Path)
     p.add_argument("--motion",required=True,type=Path)
-    p.add_argument("--out",type=Path,default=Path("benchmarks/results/a1111_match_100f_quad"))
+    p.add_argument("--out",type=Path,default=Path("benchmarks/results/a1111_match_sidetrack_100f_quad"))
     a=p.parse_args()
     for path in (a.checkpoint,a.motion):
         if not path.is_file(): raise FileNotFoundError(path)

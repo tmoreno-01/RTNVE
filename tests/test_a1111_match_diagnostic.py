@@ -9,7 +9,9 @@ class A1111DiagnosticTests(unittest.TestCase):
     def test_presets(self):
         self.assertEqual([(r["kdiff"],r["frame_noise"],r["native_emphasis"]) for r in QUAD],
                          [(False,False,False),(True,False,False),(True,True,False),(True,True,True)])
+        self.assertEqual(QUAD[0]["prompt"],"strange looking people, cars driving,( High angle view of people walking around new york city, cctv:1.2),  shattering, ripping apart, destruction, leaves, plants growing, tearing")
         for r in QUAD:
+            self.assertEqual((r["seed"],r["guidance"],r["overlap"],r["negative"]),(114,5.,4,"nsfw, naked, duplicates, zoom, pan"))
             self.assertEqual((r["frames"],r["width"],r["height"],r["steps"]),(100,1280,720,20))
             for key in ("prompt","negative","seed","guidance","overlap"):
                 self.assertEqual(r[key],QUAD[0][key])

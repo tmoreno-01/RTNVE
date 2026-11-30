@@ -14,13 +14,13 @@ if (-not (Test-Path $checkpoint -PathType Leaf)) {
 if (-not (Test-Path $motion -PathType Leaf)) {
     throw "AnimateDiff V3 motion model not found: $motion"
 }
-$out=Join-Path $root "benchmarks\results\a1111_match_100f_quad"
+$out=Join-Path $root "benchmarks\results\a1111_match_sidetrack_100f_quad"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Write-Host "RTNVE: FOUR A1111 MATCH DIAGNOSTICS" -ForegroundColor Cyan
 Write-Host "23A baseline; 23B midpoint SDE; 23C per-frame seeds; 23D native CLIP emphasis."
-Write-Host "100 frames, native 1280x720, R-P, original reference prompt."
+Write-Host "Sidetrack original prompt, seed114, CFG5, 100 frames, native 1280x720, 20 steps, 16/4, R-P."
 # Only install the two small missing sampler dependencies; never upgrade torch.
-& $pythonExe -c "import torchsde, trampoline" 2>$null
+& $pythonExe -c "import importlib.util, sys; sys.exit(0 if all(importlib.util.find_spec(n) is not None for n in ('torchsde', 'trampoline')) else 1)"
 if ($LASTEXITCODE -ne 0) {
     & $pythonExe -m pip install --no-deps "torchsde==0.2.6" "trampoline==0.1.2"
     if ($LASTEXITCODE -ne 0) { throw "Sampler dependency installation failed." }
