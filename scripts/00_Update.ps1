@@ -66,6 +66,12 @@ $files = @(
     "benchmarks/a1111_match_diagnostic.py",
     "scripts/23_Run_A1111_Match_Diagnostic.ps1",
     "23_RENDER_A1111_MATCH_DIAGNOSTIC.bat",
+    "benchmarks/sidetrack_temporal.py",
+    "benchmarks/sidetrack_legacy_control.py",
+    "scripts/24_Run_Sidetrack_Temporal.ps1",
+    "scripts/24_Run_Sidetrack_Legacy.ps1",
+    "24_RENDER_SIDETRACK_TEMPORAL.bat",
+    "24_RENDER_SIDETRACK_ORIGINAL_A1111.bat",
     "00_UPDATE_RTNVE.bat"
 )
 Write-Host ""

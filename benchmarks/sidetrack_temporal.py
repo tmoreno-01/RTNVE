@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Sidetrack boundary diagnostic, same original prompt and baseline sampler."""
+from __future__ import annotations
+import argparse
+import gc
+import random
+import shutil
+import time
+from pathlib import Path
+from animatediff_long_context import SlidingContextController,uniform_contexts,frame_condition_indices
+from reference_match_triplet import encode_static,write_json,WIDTH,HEIGHT,FPS,WINDOW,STRIDE,LOOP
+from favourite_300_triplet import configuration_report,SIDETRACK,NEGATIVE
+
+FRAMES,STEPS,SEED,CFG=100,20,114,5.
+WEIGHTS=(.15,.25,.40,.60,.80,.95,1.,1.,1.,1.,.95,.80,.60,.40,.25,.15)
+
+def preset(name,irregular=False):
+    return dict(name=name,source="sidetrack(2).mp4",prompt=SIDETRACK,
+        negative=NEGATIVE,seed=SEED,frames=FRAMES,width=WIDTH,height=HEIGHT,
+        fps=FPS,steps=STEPS,guidance=CFG,context=WINDOW,overlap=8,stride=STRIDE,
+        loop=LOOP,irregular=irregular,weighted_temporal_fusion=True,
+        dynamic_conditioning=False,regional_masks=False,prompt_travel=False,lora=False,
+        filename=f"RTNVE_{name}_100f_1280x720_loopRP_cfg5_seed114.mp4")
+
+TESTS=(preset("24A_dense_overlap"),preset("24B_irregular_context",True))
+
+def windows_for(step,frames,irregular):
+    if not irregular or frames<=WINDOW:
+        return uniform_contexts(step,frames,WINDOW,STRIDE,8,LOOP)
+    # Variable deterministic hops, bounded between six and ten frames for
+    # these 100-frame renders, with a new cyclic origin on each denoise step.
+    rng=random.Random(91817+step)
+    count=(frames+7)//8
+    gaps=[6]*count
+    left=frames-sum(gaps)
+    if left<0: raise ValueError("Too few frames for variable-hop schedule")
+    while left:
+        candidates=[i for i,g in enumerate(gaps) if g<10]
+        if not candidates: raise RuntimeError("Cannot construct variable-hop coverage")
+        gaps[rng.choice(candidates)]+=1
+        left-=1
+    rng.shuffle(gaps)
+    offset=rng.randrange(frames)
+    windows=[]
+    for gap in gaps:
+        windows.append([(offset+i)%frames for i in range(WINDOW)])
+        offset+=gap
+    if set(i for w in windows for i in w)!=set(range(frames)):
+        raise RuntimeError("Incomplete variable-hop coverage")
+    return windows
+
+def planned_calls(frames,steps,irregular):
+    return sum(len(windows_for(s,frames,irregular)) for s in range(steps))
+
+class TemporalController(SlidingContextController):
+    def __init__(self,unet,frames,irregular):
+        super().__init__(unet,frames,WINDOW,8,STRIDE,LOOP)
+        self.irregular=irregular
+    def forward(self,sample,timestep,*args,**kwargs):
+        import torch
+        if args or sample.ndim!=5 or sample.shape[2]!=self.frames:
+            raise RuntimeError("Unexpected UNet arguments")
+        embeddings=kwargs["encoder_hidden_states"]
+        if embeddings.shape[0]!=sample.shape[0]*self.frames:
+            raise RuntimeError("Unexpected CFG conditioning shape")
+        windows=windows_for(self.step,self.frames,self.irregular)
+        acc=torch.zeros_like(sample,dtype=torch.float32)
+        norm=torch.zeros(self.frames,device=sample.device,dtype=torch.float32)
+        weights=torch.tensor(WEIGHTS,device=sample.device,dtype=torch.float32)
+        broadcast=weights.view(1,1,WINDOW,1,1)
+        for indices in windows:
+            idx=torch.tensor(indices,device=sample.device,dtype=torch.long)
+            small=sample.index_select(2,idx)
+            ci=torch.tensor(frame_condition_indices(sample.shape[0],self.frames,indices),
+                device=embeddings.device,dtype=torch.long)
+            kw=kwargs.copy()
+            kw["encoder_hidden_states"]=embeddings.index_select(0,ci)
+            result=self.original_forward(small,timestep,**kw)
+            if result.sample.shape!=small.shape: raise RuntimeError("Invalid context output")
+            acc.index_add_(2,idx,result.sample.float()*broadcast)
+            norm.index_add_(0,idx,weights)
+            self.total_unet_calls+=1
+        if not bool((norm>0).all()): raise RuntimeError("Uncovered context")
+        acc.div_(norm.view(1,1,self.frames,1,1))
+        self.step+=1
+        return result.__class__(sample=acc.to(sample.dtype))
+
+def render_pass(pipe,ref,positive,negative,frames,steps,report):
+    import torch
+    pipe.scheduler=type(pipe.scheduler).from_config(pipe.scheduler.config)
+    orig=pipe.unet.forward
+    control=TemporalController(pipe.unet,frames,ref["irregular"])
+    def callback(pipeline,step,timestep,kwargs):
+        report(step+1,steps)
+        return kwargs
+    try:
+        pipe.unet.forward=control.forward
+        with torch.inference_mode():
+            out=pipe(prompt_embeds=positive[1],negative_prompt_embeds=negative,
+                num_frames=frames,width=WIDTH,height=HEIGHT,num_inference_steps=steps,
+                guidance_scale=CFG,generator=torch.Generator("cuda").manual_seed(SEED),
+                output_type="latent",callback_on_step_end=callback,
+                callback_on_step_end_tensor_inputs=["latents"])
+            latent=out.frames
+            if tuple(latent.shape)!=(1,4,frames,HEIGHT//8,WIDTH//8) or not bool(torch.isfinite(latent).all()):
+                raise RuntimeError("Invalid output latents")
+        torch.cuda.synchronize()
+        if control.step!=steps or control.total_unet_calls!=planned_calls(frames,steps,ref["irregular"]):
+            raise RuntimeError("Context count mismatch")
+        return latent.detach(),control.total_unet_calls,None
+    finally:
+        pipe.unet.forward=orig
+
+def main():
+    import torch
+    import diffusers
+    from animatediff_v3 import prepare_model
+    from overnight_1000 import progress_status,decode_to_mp4
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--checkpoint",required=True,type=Path)
+    p.add_argument("--motion",required=True,type=Path)
+    p.add_argument("--out",type=Path)
+    a=p.parse_args()
+    refs=TESTS
+    if a.out is None:
+        a.out=Path("benchmarks/results/sidetrack_temporal_100f")
+    for path in (a.checkpoint,a.motion):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    a.out.mkdir(parents=True,exist_ok=True)
+    if shutil.disk_usage(a.out).free<2*1024**3:
+        raise RuntimeError("At least 2 GiB free disk required")
+    a.width,a.height,a.fps,a.vae_slicing=1280,720,10,True
+    manifest=dict(tests=list(refs),results=[],checkpoint=str(a.checkpoint),motion=str(a.motion),
+        torch=torch.__version__,diffusers=diffusers.__version__,
+        notes="Same Sidetrack prompt, seed, CFG and original RTNVE sampler as 23A. Denser overlap and normalized context prediction accumulation; B additionally varies window hops. No image crossfades, grading or LoRA.")
+    file=a.out/"triplet_manifest.json"
+    write_json(file,manifest)
+    progress_status(a.out,"loading")
+    pipe=prepare_model(a)
+    write_json(a.out/"pipeline_diagnostic.json",configuration_report(pipe,a))
+    enc={}
+    for ref in refs:
+        if ref["prompt"] not in enc:
+            plain,pos,neg=encode_static(pipe,ref)
+            enc[ref["prompt"]]=([pos,pos,pos],neg)
+            print("VALIDATED PROMPT:",plain,flush=True)
+    progress_status(a.out,"preflight")
+    for ref in refs:
+        pos,neg=enc[ref["prompt"]]
+        probe,_,_=render_pass(pipe,ref,pos,neg,WINDOW,1,lambda i,n:None)
+        del probe
+        gc.collect();torch.cuda.empty_cache()
+        print("PREFLIGHT PASS:",ref["name"],flush=True)
+    failures=0
+    for index,ref in enumerate(refs,1):
+        n=ref["frames"]
+        out=a.out/ref["name"]
+        out.mkdir(exist_ok=True)
+        row=dict(ref,planned_unet_calls=planned_calls(n,ref["steps"],ref["irregular"]))
+        write_json(out/"run_manifest.json",row)
+        started=time.monotonic()
+        latent=None
+        print(f"TEST {index}/{len(refs)}: {ref['name']}",flush=True)
+        def report(i,total):
+            elapsed=time.monotonic()-started
+            print(f"{ref['name']} | DENOISE {i}/{total} | {elapsed/60:.1f} min",flush=True)
+            progress_status(out,"denoising",step=i,total=total,info={"elapsed_seconds":elapsed})
+            progress_status(a.out,"denoising",step=i,total=total,info={"clip":index,"clips":len(refs)})
+        try:
+            torch.cuda.reset_peak_memory_stats()
+            progress_status(out,"denoising",step=0,total=ref["steps"])
+            pos,neg=enc[ref["prompt"]]
+            latent,count,history=render_pass(pipe,ref,pos,neg,n,ref["steps"],report)
+            seconds=time.monotonic()-started
+            peak=torch.cuda.max_memory_allocated()/2**30
+            torch.save(latent.cpu(),out/"completed_latents.pt")
+            destination=out/ref["filename"]
+            progress_status(out,"encoding",step=0,total=n)
+            decode_to_mp4(pipe,latent,destination,ref["fps"],lambda i,total:progress_status(out,"encoding",step=i,total=total))
+            row.update(video=str(destination),latent_denoising_seconds=seconds,total_seconds=time.monotonic()-started,
+                peak_allocated_gib=peak,unet_forward_calls=count,status="complete")
+            write_json(out/"completed_results.json",row)
+            progress_status(out,"complete",step=n,total=n,info={"video":str(destination)})
+            print("COMPLETE:",destination,flush=True)
+        except Exception as exc:
+            failures+=1
+            row.update(status="failed",error=f"{type(exc).__name__}: {exc}")
+            write_json(out/"failed_results.json",row)
+            progress_status(out,"failed",info={"error":row["error"]})
+            print("FAILED:",row["error"],flush=True)
+        finally:
+            del latent
+            gc.collect();torch.cuda.empty_cache()
+        manifest["results"].append(row)
+        write_json(file,manifest)
+    progress_status(a.out,"complete" if not failures else "completed_with_errors",step=len(refs),total=len(refs),info={"failures":failures})
+    if failures:
+        raise SystemExit(f"{failures} test(s) failed. See triplet_manifest.json.")
+    print("ALL TESTS COMPLETE:",a.out,flush=True)
+
+if __name__=="__main__":
+    main()
