@@ -2,7 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"benchmarks"))
-from sidetrack_temporal import TESTS,windows_for,planned_calls
+from sidetrack_temporal import TESTS,REGULAR_TESTS,windows_for,planned_calls
 class TemporalTests(unittest.TestCase):
     def test_coverage(self):
         for mode in (False,True):
@@ -21,3 +21,10 @@ class TemporalTests(unittest.TestCase):
     def test_prompt(self):
         for key in ("prompt","negative","seed","guidance","width","height"):
             self.assertEqual(TESTS[0][key],TESTS[1][key])
+
+    def test_regular_only(self):
+        self.assertEqual([r["overlap"] for r in REGULAR_TESTS],[4,8])
+        self.assertTrue(all(not r["irregular"] for r in REGULAR_TESTS))
+        self.assertEqual(planned_calls(100,20,False,4),160)
+        for step in range(20):
+            self.assertEqual({i for row in windows_for(step,100,False,4) for i in row},set(range(100)))

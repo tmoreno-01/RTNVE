@@ -1,4 +1,5 @@
 # Run three stability experiments sequentially; keep Windows awake.
+param([switch]$RegularOnly)
 $ErrorActionPreference="Stop"
 $root=Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -17,7 +18,11 @@ if (-not (Test-Path $motion -PathType Leaf)) {
 $out=Join-Path $root "benchmarks\results\sidetrack_temporal_100f"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Write-Host "RTNVE: SIDETRACK TEMPORAL BOUNDARY TESTS" -ForegroundColor Cyan
-Write-Host "24A dense overlap; 24B variable hops; original Sidetrack prompt and seed114."
+if ($RegularOnly) {
+    Write-Host "24D original 16/4 windows with normalized predictions; 24A dense 16/8 control. No irregular windows."
+} else {
+    Write-Host "24A dense overlap; 24B variable hops; original Sidetrack prompt and seed114."
+}
 Write-Host "No second pass, LoRAs, masks or upscaling."
 Write-Host "Results: $out"
 Add-Type -TypeDefinition @"
@@ -30,6 +35,7 @@ public static class RTNVEHighercarPower {
 "@
 [void][RTNVEHighercarPower]::SetThreadExecutionState([uint32]2147483649)
 $argsList=@("--checkpoint",$checkpoint,"--motion",$motion,"--out",$out)
+if ($RegularOnly) { $argsList += "--regular-only" }
 try {
     & $pythonExe $script @argsList
     if ($LASTEXITCODE -ne 0) { throw "Reference suite reported an error. See console and triplet_manifest.json." }

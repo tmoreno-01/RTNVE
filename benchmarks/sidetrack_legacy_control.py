@@ -37,12 +37,15 @@ def main():
     dest=a.out/"RTNVE_24C_original_a1111_sidetrack_100f_1280x720_seed114.mp4"
     args=[str(exe),str(a.root/"launch.py"),"--nowebui","--api","--skip-prepare-environment",
           "--xformers","--port",str(a.port),"--ckpt-dir",str(a.checkpoint.parent)]
+    generation_dir=(a.out/"a1111_generated").resolve()
+    generation_dir.mkdir(exist_ok=True)
     payload=dict(prompt=SIDETRACK,negative_prompt=NEGATIVE,seed=114,steps=20,cfg_scale=5,
         width=1280,height=720,sampler_name="DPM++ 2M SDE",scheduler="Exponential",
         batch_size=1,n_iter=1,styles=[],enable_hr=False,restore_faces=False,
         save_images=True,send_images=True,
         override_settings=dict(sd_model_checkpoint="cyberrealistic_final.safetensors [2209c07b33]",
-            sd_vae="Automatic",CLIP_stop_at_last_layers=1,randn_source="GPU",emphasis="Original"),
+            sd_vae="Automatic",CLIP_stop_at_last_layers=1,randn_source="GPU",emphasis="Original",
+            outdir_samples=str(generation_dir),outdir_txt2img_samples=str(generation_dir)),
         override_settings_restore_afterwards=True,
         alwayson_scripts={"AnimateDiff":{"args":[dict(model="v3_sd15_mm.ckpt",enable=True,
             format=["MP4"],video_length=100,fps=10,loop_number=0,closed_loop="R-P",
@@ -50,8 +53,10 @@ def main():
     manifest=dict(name="24C_original_a1111",payload=payload,status="starting",
         note="Actual original A1111 installation; no LoRA, no Topaz. Landscape control, not byte-identical historical recreation.")
     write_json(a.out/"legacy_manifest.json",manifest)
-    output_root=a.root/"outputs"
-    before={str(f):f.stat().st_mtime_ns for f in output_root.rglob("*.mp4")}
+    output_roots=(generation_dir,a.root/"outputs")
+    def mp4s():
+        return list({f.resolve() for root in output_roots for f in root.rglob("*.mp4")})
+    before={str(f):f.stat().st_mtime_ns for f in mp4s()}
     with (a.out/"a1111_console.log").open("wb") as log:
         proc=subprocess.Popen(args,cwd=str(a.root),stdout=log,stderr=subprocess.STDOUT)
         try:
@@ -84,7 +89,7 @@ def main():
                     dest.write_bytes(raw);found=True;break
             if not found:
                 import shutil
-                changed=[f for f in output_root.rglob("*.mp4") if before.get(str(f))!=f.stat().st_mtime_ns]
+                changed=[f for f in mp4s() if before.get(str(f))!=f.stat().st_mtime_ns]
                 if len(changed)!=1:
                     raise RuntimeError(f"Expected one new MP4, got {len(changed)}. Inspect original outputs and console log.")
                 shutil.copy2(changed[0],dest)

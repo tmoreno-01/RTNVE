@@ -14,19 +14,20 @@ from favourite_300_triplet import configuration_report,SIDETRACK,NEGATIVE
 FRAMES,STEPS,SEED,CFG=100,20,114,5.
 WEIGHTS=(.15,.25,.40,.60,.80,.95,1.,1.,1.,1.,.95,.80,.60,.40,.25,.15)
 
-def preset(name,irregular=False):
+def preset(name,irregular=False,overlap=8):
     return dict(name=name,source="sidetrack(2).mp4",prompt=SIDETRACK,
         negative=NEGATIVE,seed=SEED,frames=FRAMES,width=WIDTH,height=HEIGHT,
-        fps=FPS,steps=STEPS,guidance=CFG,context=WINDOW,overlap=8,stride=STRIDE,
+        fps=FPS,steps=STEPS,guidance=CFG,context=WINDOW,overlap=overlap,stride=STRIDE,
         loop=LOOP,irregular=irregular,weighted_temporal_fusion=True,
         dynamic_conditioning=False,regional_masks=False,prompt_travel=False,lora=False,
         filename=f"RTNVE_{name}_100f_1280x720_loopRP_cfg5_seed114.mp4")
 
 TESTS=(preset("24A_dense_overlap"),preset("24B_irregular_context",True))
+REGULAR_TESTS=(preset("24D_original_overlap",overlap=4),TESTS[0])
 
-def windows_for(step,frames,irregular):
+def windows_for(step,frames,irregular,overlap=8):
     if not irregular or frames<=WINDOW:
-        return uniform_contexts(step,frames,WINDOW,STRIDE,8,LOOP)
+        return uniform_contexts(step,frames,WINDOW,STRIDE,overlap,LOOP)
     # Variable deterministic hops, bounded between six and ten frames for
     # these 100-frame renders, with a new cyclic origin on each denoise step.
     rng=random.Random(91817+step)
@@ -49,12 +50,12 @@ def windows_for(step,frames,irregular):
         raise RuntimeError("Incomplete variable-hop coverage")
     return windows
 
-def planned_calls(frames,steps,irregular):
-    return sum(len(windows_for(s,frames,irregular)) for s in range(steps))
+def planned_calls(frames,steps,irregular,overlap=8):
+    return sum(len(windows_for(s,frames,irregular,overlap)) for s in range(steps))
 
 class TemporalController(SlidingContextController):
-    def __init__(self,unet,frames,irregular):
-        super().__init__(unet,frames,WINDOW,8,STRIDE,LOOP)
+    def __init__(self,unet,frames,irregular,overlap=8):
+        super().__init__(unet,frames,WINDOW,overlap,STRIDE,LOOP)
         self.irregular=irregular
     def forward(self,sample,timestep,*args,**kwargs):
         import torch
@@ -63,7 +64,7 @@ class TemporalController(SlidingContextController):
         embeddings=kwargs["encoder_hidden_states"]
         if embeddings.shape[0]!=sample.shape[0]*self.frames:
             raise RuntimeError("Unexpected CFG conditioning shape")
-        windows=windows_for(self.step,self.frames,self.irregular)
+        windows=windows_for(self.step,self.frames,self.irregular,self.overlap)
         acc=torch.zeros_like(sample,dtype=torch.float32)
         norm=torch.zeros(self.frames,device=sample.device,dtype=torch.float32)
         weights=torch.tensor(WEIGHTS,device=sample.device,dtype=torch.float32)
@@ -89,7 +90,7 @@ def render_pass(pipe,ref,positive,negative,frames,steps,report):
     import torch
     pipe.scheduler=type(pipe.scheduler).from_config(pipe.scheduler.config)
     orig=pipe.unet.forward
-    control=TemporalController(pipe.unet,frames,ref["irregular"])
+    control=TemporalController(pipe.unet,frames,ref["irregular"],ref["overlap"])
     def callback(pipeline,step,timestep,kwargs):
         report(step+1,steps)
         return kwargs
@@ -105,7 +106,7 @@ def render_pass(pipe,ref,positive,negative,frames,steps,report):
             if tuple(latent.shape)!=(1,4,frames,HEIGHT//8,WIDTH//8) or not bool(torch.isfinite(latent).all()):
                 raise RuntimeError("Invalid output latents")
         torch.cuda.synchronize()
-        if control.step!=steps or control.total_unet_calls!=planned_calls(frames,steps,ref["irregular"]):
+        if control.step!=steps or control.total_unet_calls!=planned_calls(frames,steps,ref["irregular"],ref["overlap"]):
             raise RuntimeError("Context count mismatch")
         return latent.detach(),control.total_unet_calls,None
     finally:
@@ -120,8 +121,9 @@ def main():
     p.add_argument("--checkpoint",required=True,type=Path)
     p.add_argument("--motion",required=True,type=Path)
     p.add_argument("--out",type=Path)
+    p.add_argument("--regular-only",action="store_true")
     a=p.parse_args()
-    refs=TESTS
+    refs=REGULAR_TESTS if a.regular_only else TESTS
     if a.out is None:
         a.out=Path("benchmarks/results/sidetrack_temporal_100f")
     for path in (a.checkpoint,a.motion):
@@ -133,7 +135,7 @@ def main():
     a.width,a.height,a.fps,a.vae_slicing=1280,720,10,True
     manifest=dict(tests=list(refs),results=[],checkpoint=str(a.checkpoint),motion=str(a.motion),
         torch=torch.__version__,diffusers=diffusers.__version__,
-        notes="Same Sidetrack prompt, seed, CFG and original RTNVE sampler as 23A. Denser overlap and normalized context prediction accumulation; B additionally varies window hops. No image crossfades, grading or LoRA.")
+        notes="Same Sidetrack prompt, seed, CFG and baseline RTNVE sampler as 23A. 24D holds original context16/overlap4 and changes only prediction aggregation to weighted normalization; 24A increases overlap to 8. Regular-only mode excludes variable hops. No image crossfades, grading or LoRA.")
     file=a.out/"triplet_manifest.json"
     write_json(file,manifest)
     progress_status(a.out,"loading")
@@ -157,7 +159,7 @@ def main():
         n=ref["frames"]
         out=a.out/ref["name"]
         out.mkdir(exist_ok=True)
-        row=dict(ref,planned_unet_calls=planned_calls(n,ref["steps"],ref["irregular"]))
+        row=dict(ref,planned_unet_calls=planned_calls(n,ref["steps"],ref["irregular"],ref["overlap"]))
         write_json(out/"run_manifest.json",row)
         started=time.monotonic()
         latent=None

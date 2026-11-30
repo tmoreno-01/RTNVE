@@ -72,6 +72,8 @@ $files = @(
     "scripts/24_Run_Sidetrack_Legacy.ps1",
     "24_RENDER_SIDETRACK_TEMPORAL.bat",
     "24_RENDER_SIDETRACK_ORIGINAL_A1111.bat",
+    "scripts/24_Run_Sidetrack_All.ps1",
+    "24_RUN_ALL_SIDETRACK_TESTS.bat",
     "00_UPDATE_RTNVE.bat"
 )
 Write-Host ""
