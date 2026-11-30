@@ -35,7 +35,7 @@ def relay_console(proc,log):
             encoding=sys.stdout.encoding or "utf-8"
             print(line.encode(encoding,errors="replace").decode(encoding),end="",flush=True)
 
-def monitor_render(port,stop,proc):
+def monitor_render(port,stop,proc,label="24C"):
     started=time.monotonic()
     while not stop.wait(5):
         if proc.poll() is not None:
@@ -49,11 +49,11 @@ def monitor_render(port,stop,proc):
             job=state.get("job") or ""
             if steps and (job or step):
                 percent=float(data.get("progress",0))*100
-                print(f"[24C] {percent:.1f}% | denoising {step}/{steps} | elapsed {elapsed}s | {job}",flush=True)
+                print(f"[{label}] {percent:.1f}% | denoising {step}/{steps} | elapsed {elapsed}s | {job}",flush=True)
             else:
-                print(f"[24C] Render request active; awaiting denoising or video encoding | elapsed {elapsed}s",flush=True)
+                print(f"[{label}] Render request active; awaiting denoising or video encoding | elapsed {elapsed}s",flush=True)
         except (OSError,ValueError) as exc:
-            print(f"[24C] Progress endpoint unavailable ({type(exc).__name__}); request still active | elapsed {elapsed}s",flush=True)
+            print(f"[{label}] Progress endpoint unavailable ({type(exc).__name__}); request still active | elapsed {elapsed}s",flush=True)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -61,7 +61,10 @@ def main():
     p.add_argument("--checkpoint",required=True,type=Path)
     p.add_argument("--out",required=True,type=Path)
     p.add_argument("--port",type=int,default=7862)
+    p.add_argument("--dense-overlap",action="store_true",help="25A: original A1111 with context16 overlap8")
     a=p.parse_args()
+    label="25A" if a.dense_overlap else "24C"
+    name="25A_original_a1111_dense_overlap" if a.dense_overlap else "24C_original_a1111"
     exe=a.root/"venv"/"Scripts"/"python.exe"
     for f in (exe,a.root/"launch.py",a.checkpoint,a.root/"extensions"/"sd-webui-animatediff"/"model"/"v3_sd15_mm.ckpt"):
         if not f.is_file(): raise FileNotFoundError(f)
@@ -69,7 +72,7 @@ def main():
         if sock.connect_ex(("127.0.0.1",a.port))==0:
             raise RuntimeError("Diagnostic port already in use. Close other diagnostic server.")
     a.out.mkdir(parents=True,exist_ok=True)
-    dest=a.out/"RTNVE_24C_original_a1111_sidetrack_100f_1280x720_seed114.mp4"
+    dest=a.out/f"RTNVE_{name}_sidetrack_100f_1280x720_seed114.mp4"
     args=[str(exe),"-u",str(a.root/"launch.py"),"--nowebui","--api","--skip-prepare-environment",
           "--xformers","--server-name","127.0.0.1","--port",str(a.port),"--ckpt-dir",str(a.checkpoint.parent)]
     generation_dir=(a.out/"a1111_generated").resolve()
@@ -84,8 +87,8 @@ def main():
         override_settings_restore_afterwards=True,
         alwayson_scripts={"AnimateDiff":{"args":[dict(model="v3_sd15_mm.ckpt",enable=True,
             format=["MP4"],video_length=100,fps=10,loop_number=0,closed_loop="R-P",
-            batch_size=16,stride=1,overlap=4,interp="Off",interp_x=1,freeinit_enable=False)]}})
-    manifest=dict(name="24C_original_a1111",payload=payload,status="starting",
+            batch_size=16,stride=1,overlap=8 if a.dense_overlap else 4,interp="Off",interp_x=1,freeinit_enable=False)]}})
+    manifest=dict(name=name,payload=payload,status="starting",
         note="Actual original A1111 installation; no LoRA, no Topaz. Landscape control, not byte-identical historical recreation.")
     write_json(a.out/"legacy_manifest.json",manifest)
     output_roots=(generation_dir,a.root/"outputs")
@@ -121,14 +124,14 @@ def main():
                 raise RuntimeError("Original sampler unavailable")
             print("A1111 ready. Rendering original Sidetrack control at 1280x720.",flush=True)
             manifest["status"]="rendering";write_json(a.out/"legacy_manifest.json",manifest)
-            monitor=threading.Thread(target=monitor_render,args=(a.port,stop,proc),daemon=True)
+            monitor=threading.Thread(target=monitor_render,args=(a.port,stop,proc,label),daemon=True)
             monitor.start()
             try:
                 result=request(a.port,"txt2img",payload,timeout=7200)
             finally:
                 stop.set()
                 monitor.join(timeout=6)
-            print("[24C] Generation request finished; validating saved video.",flush=True)
+            print(f"[{label}] Generation request finished; validating saved video.",flush=True)
             info=result.get("info","")
             (a.out/"a1111_generation_info.txt").write_text(str(info),encoding="utf-8")
             # AnimateDiff can return an MP4 or save it to its own output tree.

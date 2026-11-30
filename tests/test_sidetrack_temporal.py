@@ -2,7 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"benchmarks"))
-from sidetrack_temporal import TESTS,REGULAR_TESTS,windows_for,planned_calls
+from sidetrack_temporal import TESTS,REGULAR_TESTS,LINEAR_TESTS,windows_for,planned_calls
 class TemporalTests(unittest.TestCase):
     def test_coverage(self):
         for mode in (False,True):
@@ -28,3 +28,12 @@ class TemporalTests(unittest.TestCase):
         self.assertEqual(planned_calls(100,20,False,4),160)
         for step in range(20):
             self.assertEqual({i for row in windows_for(step,100,False,4) for i in row},set(range(100)))
+
+    def test_linear_test_isolates_schedule(self):
+        ref=LINEAR_TESTS[0]
+        for key,value in TESTS[0].items():
+            if key not in ("name","filename"):
+                self.assertEqual(ref[key],value)
+        self.assertEqual(ref["beta_schedule"],"linear")
+        self.assertEqual(ref["num_train_timesteps"],1000)
+        self.assertEqual(planned_calls(100,20,False,8),240)

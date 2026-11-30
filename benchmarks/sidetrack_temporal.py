@@ -24,6 +24,32 @@ def preset(name,irregular=False,overlap=8):
 
 TESTS=(preset("24A_dense_overlap"),preset("24B_irregular_context",True))
 REGULAR_TESTS=(preset("24D_original_overlap",overlap=4),TESTS[0])
+LINEAR_TESTS=(dict(preset("25B_linear_beta_dense_overlap"),beta_schedule="linear",beta_start=0.00085,beta_end=0.012,num_train_timesteps=1000),)
+
+
+def schedule_report(scheduler):
+    import torch
+    a=scheduler.alphas_cumprod.detach().double().cpu()
+    return dict(beta_schedule=scheduler.config.beta_schedule,beta_start=scheduler.config.beta_start,
+        beta_end=scheduler.config.beta_end,num_train_timesteps=len(a),
+        alpha_first=float(a[0]),alpha_last=float(a[-1]),sigma_max=float(torch.sqrt((1-a[-1])/a[-1])))
+
+
+def apply_linear_schedule(pipe):
+    import torch
+    # A1111 AnimateDiff SD1.5 _set_ddim_alpha uses a linear beta ramp.
+    before=schedule_report(pipe.scheduler)
+    pipe.scheduler=type(pipe.scheduler).from_config(pipe.scheduler.config,
+        beta_schedule="linear",beta_start=0.00085,beta_end=0.012,
+        num_train_timesteps=1000,trained_betas=None,rescale_betas_zero_snr=False)
+    expected=torch.cumprod(1-torch.linspace(0.00085,0.012,1000,dtype=torch.float32),dim=0)
+    if not torch.allclose(pipe.scheduler.alphas_cumprod.cpu(),expected,rtol=2e-6,atol=1e-8):
+        raise RuntimeError("Scheduler does not reproduce the AnimateDiff linear alpha schedule")
+    after=schedule_report(pipe.scheduler)
+    print("BASELINE SCHEDULE:",before,flush=True)
+    print("ANIMATEDIFF LINEAR SCHEDULE:",after,flush=True)
+    return dict(before=before,after=after)
+
 
 def windows_for(step,frames,irregular,overlap=8):
     if not irregular or frames<=WINDOW:
@@ -122,10 +148,11 @@ def main():
     p.add_argument("--motion",required=True,type=Path)
     p.add_argument("--out",type=Path)
     p.add_argument("--regular-only",action="store_true")
+    p.add_argument("--linear-schedule",action="store_true",help="25B: hold 24A constant except the diffusion beta schedule")
     a=p.parse_args()
-    refs=REGULAR_TESTS if a.regular_only else TESTS
+    refs=LINEAR_TESTS if a.linear_schedule else (REGULAR_TESTS if a.regular_only else TESTS)
     if a.out is None:
-        a.out=Path("benchmarks/results/sidetrack_temporal_100f")
+        a.out=Path("benchmarks/results/sidetrack_25_linear" if a.linear_schedule else "benchmarks/results/sidetrack_temporal_100f")
     for path in (a.checkpoint,a.motion):
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -140,6 +167,11 @@ def main():
     write_json(file,manifest)
     progress_status(a.out,"loading")
     pipe=prepare_model(a)
+    if a.linear_schedule:
+        manifest["notes"]="25B isolates the SD1.5 AnimateDiff linear beta schedule against 24A. Same seed, 16/8 weighted fusion, sampler, prompt, dimensions and steps. No post-grade."
+        manifest["schedule_comparison"]=apply_linear_schedule(pipe)
+        write_json(file,manifest)
+        write_json(a.out/"schedule_comparison.json",manifest["schedule_comparison"])
     write_json(a.out/"pipeline_diagnostic.json",configuration_report(pipe,a))
     enc={}
     for ref in refs:
@@ -160,6 +192,8 @@ def main():
         out=a.out/ref["name"]
         out.mkdir(exist_ok=True)
         row=dict(ref,planned_unet_calls=planned_calls(n,ref["steps"],ref["irregular"],ref["overlap"]))
+        if a.linear_schedule:
+            row["schedule"]=schedule_report(pipe.scheduler)
         write_json(out/"run_manifest.json",row)
         started=time.monotonic()
         latent=None
