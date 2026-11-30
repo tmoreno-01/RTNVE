@@ -47,8 +47,8 @@ TRIPLET = (
     preset("19C_dynamic_plus_weighted_fusion", True, True),
 )
 
-def planned_calls(frames=FRAMES,steps=STEPS):
-    return sum(len(uniform_contexts(s,frames,WINDOW,STRIDE,OVERLAP,LOOP))
+def planned_calls(frames=FRAMES,steps=STEPS,overlap=OVERLAP):
+    return sum(len(uniform_contexts(s,frames,WINDOW,STRIDE,overlap,LOOP))
                for s in range(steps))
 
 class StabilityController(SlidingContextController):
@@ -56,8 +56,9 @@ class StabilityController(SlidingContextController):
     predictions in float32. All modes use the original R-P schedule.
     Conditioning changes by denoising step, not by video frame.
     """
-    def __init__(self,unet,frames,positive,negative,dynamic=False,fusion=False):
-        super().__init__(unet,frames,WINDOW,OVERLAP,STRIDE,LOOP)
+    def __init__(self,unet,frames,positive,negative,dynamic=False,fusion=False,*,overlap=OVERLAP,weight_schedule=phase_weights):
+        super().__init__(unet,frames,WINDOW,overlap,STRIDE,LOOP)
+        self.weight_schedule=weight_schedule
         self.positive=positive
         self.negative=negative
         self.dynamic=dynamic
@@ -71,7 +72,7 @@ class StabilityController(SlidingContextController):
             raise RuntimeError(f"Expected two CFG streams with {self.frames} frames; got {tuple(sample.shape)}")
         if args:
             raise RuntimeError("Unexpected positional UNet conditioning")
-        weights=phase_weights(self.step) if self.dynamic else (0.,1.,0.)
+        weights=self.weight_schedule(self.step) if self.dynamic else (0.,1.,0.)
         self.history.append(weights)
         if self.dynamic:
             pos=sum(w*e.float() for w,e in zip(weights,self.positive)).to(self.positive[0].dtype)
@@ -109,12 +110,13 @@ class StabilityController(SlidingContextController):
             print(f"Weighted temporal fusion: {len(windows)} windows; {self.frames} frames covered.",flush=True)
         return last_output.__class__(sample=accumulator.to(sample.dtype))
 
-def render_pass(pipe,ref,positive,negative,frames,steps,report):
+def render_pass(pipe,ref,positive,negative,frames,steps,report,*,weight_schedule=phase_weights):
     import torch
     pipe.scheduler=type(pipe.scheduler).from_config(pipe.scheduler.config)
     original=pipe.unet.forward
     controller=StabilityController(pipe.unet,frames,positive,negative,
-                                   ref["dynamic_conditioning"],ref["weighted_temporal_fusion"])
+                                   ref["dynamic_conditioning"],ref["weighted_temporal_fusion"],
+                                   overlap=ref["overlap"],weight_schedule=weight_schedule)
     def callback(pipeline,step,timestep,kwargs):
         report(step+1,steps)
         return kwargs
@@ -123,8 +125,8 @@ def render_pass(pipe,ref,positive,negative,frames,steps,report):
         with torch.inference_mode():
             output=pipe(prompt_embeds=positive[1],negative_prompt_embeds=negative,
                         num_frames=frames,width=WIDTH,height=HEIGHT,
-                        num_inference_steps=steps,guidance_scale=CFG,
-                        generator=torch.Generator("cuda").manual_seed(SEED),output_type="latent",
+                        num_inference_steps=steps,guidance_scale=ref["guidance"],
+                        generator=torch.Generator("cuda").manual_seed(ref["seed"]),output_type="latent",
                         callback_on_step_end=callback,callback_on_step_end_tensor_inputs=["latents"])
             latent=output.frames
             if tuple(latent.shape)!=(1,4,frames,HEIGHT//8,WIDTH//8):
@@ -132,7 +134,7 @@ def render_pass(pipe,ref,positive,negative,frames,steps,report):
             if not bool(torch.isfinite(latent).all()):
                 raise RuntimeError("Non-finite latents")
         torch.cuda.synchronize()
-        if controller.total_unet_calls!=planned_calls(frames,steps) or controller.step!=steps:
+        if controller.total_unet_calls!=planned_calls(frames,steps,ref["overlap"]) or controller.step!=steps:
             raise RuntimeError("Denoising schedule mismatch")
         return latent.detach(),controller.total_unet_calls,controller.history
     finally:

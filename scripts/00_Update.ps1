@@ -56,6 +56,9 @@ $files = @(
     "benchmarks/stability_200_triplet.py",
     "scripts/19_Run_Stability_200_Triplet.ps1",
     "19_RENDER_STABILITY_200F_TRIPLET.bat",
+    "benchmarks/reference_300_triplet.py",
+    "scripts/20_Run_Reference_300_Triplet.ps1",
+    "20_RENDER_REFERENCE_300F_TRIPLET.bat",
     "00_UPDATE_RTNVE.bat"
 )
 Write-Host ""
