@@ -112,6 +112,7 @@ class StabilityController(SlidingContextController):
 
 def render_pass(pipe,ref,positive,negative,frames,steps,report,*,weight_schedule=phase_weights):
     import torch
+    width,height=ref.get("width",WIDTH),ref.get("height",HEIGHT)
     pipe.scheduler=type(pipe.scheduler).from_config(pipe.scheduler.config)
     original=pipe.unet.forward
     controller=StabilityController(pipe.unet,frames,positive,negative,
@@ -124,12 +125,12 @@ def render_pass(pipe,ref,positive,negative,frames,steps,report,*,weight_schedule
         pipe.unet.forward=controller.forward
         with torch.inference_mode():
             output=pipe(prompt_embeds=positive[1],negative_prompt_embeds=negative,
-                        num_frames=frames,width=WIDTH,height=HEIGHT,
+                        num_frames=frames,width=width,height=height,
                         num_inference_steps=steps,guidance_scale=ref["guidance"],
                         generator=torch.Generator("cuda").manual_seed(ref["seed"]),output_type="latent",
                         callback_on_step_end=callback,callback_on_step_end_tensor_inputs=["latents"])
             latent=output.frames
-            if tuple(latent.shape)!=(1,4,frames,HEIGHT//8,WIDTH//8):
+            if tuple(latent.shape)!=(1,4,frames,height//8,width//8):
                 raise RuntimeError(f"Unexpected latent dimensions: {tuple(latent.shape)}")
             if not bool(torch.isfinite(latent).all()):
                 raise RuntimeError("Non-finite latents")
