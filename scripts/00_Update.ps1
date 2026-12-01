@@ -76,6 +76,8 @@ $files = @(
     "24_RUN_ALL_SIDETRACK_TESTS.bat",
     "scripts/25_Run_Sidetrack_Schedule.ps1",
     "25_RENDER_SIDETRACK_SCHEDULE_MATCH.bat",
+    "scripts/26_Run_Sidetrack_1536.ps1",
+    "26_RENDER_SIDETRACK_1536.bat",
     "00_UPDATE_RTNVE.bat"
 )
 Write-Host ""

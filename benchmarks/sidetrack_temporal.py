@@ -25,6 +25,13 @@ def preset(name,irregular=False,overlap=8):
 TESTS=(preset("24A_dense_overlap"),preset("24B_irregular_context",True))
 REGULAR_TESTS=(preset("24D_original_overlap",overlap=4),TESTS[0])
 LINEAR_TESTS=(dict(preset("25B_linear_beta_dense_overlap"),beta_schedule="linear",beta_start=0.00085,beta_end=0.012,num_train_timesteps=1000),)
+# Preserve both successful test-25 paths; change only dimensions and seed.
+HIGH_RES_TESTS=(dict(LINEAR_TESTS[0],name="26B_linear_beta_dense_overlap",
+    width=1536,height=864,seed=1889,
+    filename="RTNVE_26B_linear_beta_dense_overlap_100f_1536x864_loopRP_cfg5_seed1889.mp4"),)
+
+def latent_shape(ref,frames):
+    return (1,4,frames,ref["height"]//8,ref["width"]//8)
 
 
 def schedule_report(scheduler):
@@ -124,12 +131,12 @@ def render_pass(pipe,ref,positive,negative,frames,steps,report):
         pipe.unet.forward=control.forward
         with torch.inference_mode():
             out=pipe(prompt_embeds=positive[1],negative_prompt_embeds=negative,
-                num_frames=frames,width=WIDTH,height=HEIGHT,num_inference_steps=steps,
-                guidance_scale=CFG,generator=torch.Generator("cuda").manual_seed(SEED),
+                num_frames=frames,width=ref["width"],height=ref["height"],num_inference_steps=steps,
+                guidance_scale=ref["guidance"],generator=torch.Generator("cuda").manual_seed(ref["seed"]),
                 output_type="latent",callback_on_step_end=callback,
                 callback_on_step_end_tensor_inputs=["latents"])
             latent=out.frames
-            if tuple(latent.shape)!=(1,4,frames,HEIGHT//8,WIDTH//8) or not bool(torch.isfinite(latent).all()):
+            if tuple(latent.shape)!=latent_shape(ref,frames) or not bool(torch.isfinite(latent).all()):
                 raise RuntimeError("Invalid output latents")
         torch.cuda.synchronize()
         if control.step!=steps or control.total_unet_calls!=planned_calls(frames,steps,ref["irregular"],ref["overlap"]):
@@ -149,17 +156,22 @@ def main():
     p.add_argument("--out",type=Path)
     p.add_argument("--regular-only",action="store_true")
     p.add_argument("--linear-schedule",action="store_true",help="25B: hold 24A constant except the diffusion beta schedule")
+    p.add_argument("--high-resolution",action="store_true",help="26B: corrected 25B at native 1536x864, seed1889")
     a=p.parse_args()
-    refs=LINEAR_TESTS if a.linear_schedule else (REGULAR_TESTS if a.regular_only else TESTS)
+    if a.high_resolution and a.regular_only:
+        p.error("--high-resolution cannot be combined with --regular-only")
+    if a.high_resolution:
+        a.linear_schedule=True
+    refs=HIGH_RES_TESTS if a.high_resolution else (LINEAR_TESTS if a.linear_schedule else (REGULAR_TESTS if a.regular_only else TESTS))
     if a.out is None:
-        a.out=Path("benchmarks/results/sidetrack_25_linear" if a.linear_schedule else "benchmarks/results/sidetrack_temporal_100f")
+        a.out=Path("benchmarks/results/sidetrack_26_1536/26B" if a.high_resolution else ("benchmarks/results/sidetrack_25_linear" if a.linear_schedule else "benchmarks/results/sidetrack_temporal_100f"))
     for path in (a.checkpoint,a.motion):
         if not path.is_file():
             raise FileNotFoundError(path)
     a.out.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(a.out).free<2*1024**3:
         raise RuntimeError("At least 2 GiB free disk required")
-    a.width,a.height,a.fps,a.vae_slicing=1280,720,10,True
+    a.width,a.height,a.fps,a.vae_slicing=refs[0]["width"],refs[0]["height"],refs[0]["fps"],True
     manifest=dict(tests=list(refs),results=[],checkpoint=str(a.checkpoint),motion=str(a.motion),
         torch=torch.__version__,diffusers=diffusers.__version__,
         notes="Same Sidetrack prompt, seed, CFG and baseline RTNVE sampler as 23A. 24D holds original context16/overlap4 and changes only prediction aggregation to weighted normalization; 24A increases overlap to 8. Regular-only mode excludes variable hops. No image crossfades, grading or LoRA.")
@@ -169,6 +181,8 @@ def main():
     pipe=prepare_model(a)
     if a.linear_schedule:
         manifest["notes"]="25B isolates the SD1.5 AnimateDiff linear beta schedule against 24A. Same seed, 16/8 weighted fusion, sampler, prompt, dimensions and steps. No post-grade."
+        if a.high_resolution:
+            manifest["notes"]="26B preserves 25B corrected linear betas, weighted 16/8 context, original Sidetrack prompts, CFG5, 20 steps, R-P, 100 frames, 10fps. Native 1536x864 and shared seed1889 only. No resize or grading."
         manifest["schedule_comparison"]=apply_linear_schedule(pipe)
         write_json(file,manifest)
         write_json(a.out/"schedule_comparison.json",manifest["schedule_comparison"])

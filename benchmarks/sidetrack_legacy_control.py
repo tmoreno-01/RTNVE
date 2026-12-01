@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 from favourite_300_triplet import SIDETRACK,NEGATIVE
 from reference_match_triplet import write_json
+from sidetrack_temporal import HIGH_RES_TESTS
 
 def request(port,path,payload=None,timeout=30):
     data=None if payload is None else json.dumps(payload).encode("utf-8")
@@ -55,6 +56,16 @@ def monitor_render(port,stop,proc,label="24C"):
         except (OSError,ValueError) as exc:
             print(f"[{label}] Progress endpoint unavailable ({type(exc).__name__}); request still active | elapsed {elapsed}s",flush=True)
 
+def legacy_variant(dense_overlap=False,high_resolution=False):
+    if high_resolution:
+        ref=HIGH_RES_TESTS[0]
+        return dict(label="26A",name="26A_original_a1111_dense_overlap",
+                    width=ref["width"],height=ref["height"],frames=ref["frames"],
+                    seed=ref["seed"],overlap=ref["overlap"])
+    return dict(label="25A" if dense_overlap else "24C",
+        name="25A_original_a1111_dense_overlap" if dense_overlap else "24C_original_a1111",
+        width=1280,height=720,frames=100,seed=114,overlap=8 if dense_overlap else 4)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root",required=True,type=Path)
@@ -62,9 +73,11 @@ def main():
     p.add_argument("--out",required=True,type=Path)
     p.add_argument("--port",type=int,default=7862)
     p.add_argument("--dense-overlap",action="store_true",help="25A: original A1111 with context16 overlap8")
+    p.add_argument("--high-resolution",action="store_true",help="26A: original A1111, native 1536x864, 16/8, seed1889")
     a=p.parse_args()
-    label="25A" if a.dense_overlap else "24C"
-    name="25A_original_a1111_dense_overlap" if a.dense_overlap else "24C_original_a1111"
+    variant=legacy_variant(a.dense_overlap,a.high_resolution)
+    label,name=variant["label"],variant["name"]
+    width,height,frames,seed,overlap=(variant[k] for k in ("width","height","frames","seed","overlap"))
     exe=a.root/"venv"/"Scripts"/"python.exe"
     for f in (exe,a.root/"launch.py",a.checkpoint,a.root/"extensions"/"sd-webui-animatediff"/"model"/"v3_sd15_mm.ckpt"):
         if not f.is_file(): raise FileNotFoundError(f)
@@ -72,13 +85,13 @@ def main():
         if sock.connect_ex(("127.0.0.1",a.port))==0:
             raise RuntimeError("Diagnostic port already in use. Close other diagnostic server.")
     a.out.mkdir(parents=True,exist_ok=True)
-    dest=a.out/f"RTNVE_{name}_sidetrack_100f_1280x720_seed114.mp4"
+    dest=a.out/f"RTNVE_{name}_sidetrack_{frames}f_{width}x{height}_seed{seed}.mp4"
     args=[str(exe),"-u",str(a.root/"launch.py"),"--nowebui","--api","--skip-prepare-environment",
           "--xformers","--server-name","127.0.0.1","--port",str(a.port),"--ckpt-dir",str(a.checkpoint.parent)]
     generation_dir=(a.out/"a1111_generated").resolve()
     generation_dir.mkdir(exist_ok=True)
-    payload=dict(prompt=SIDETRACK,negative_prompt=NEGATIVE,seed=114,steps=20,cfg_scale=5,
-        width=1280,height=720,sampler_name="DPM++ 2M SDE",scheduler="Exponential",
+    payload=dict(prompt=SIDETRACK,negative_prompt=NEGATIVE,seed=seed,steps=20,cfg_scale=5,
+        width=width,height=height,sampler_name="DPM++ 2M SDE",scheduler="Exponential",
         batch_size=1,n_iter=1,styles=[],enable_hr=False,restore_faces=False,
         save_images=True,send_images=True,
         override_settings=dict(sd_model_checkpoint="cyberrealistic_final.safetensors [2209c07b33]",
@@ -86,8 +99,8 @@ def main():
             outdir_samples=str(generation_dir),outdir_txt2img_samples=str(generation_dir)),
         override_settings_restore_afterwards=True,
         alwayson_scripts={"AnimateDiff":{"args":[dict(model="v3_sd15_mm.ckpt",enable=True,
-            format=["MP4"],video_length=100,fps=10,loop_number=0,closed_loop="R-P",
-            batch_size=16,stride=1,overlap=8 if a.dense_overlap else 4,interp="Off",interp_x=1,freeinit_enable=False)]}})
+            format=["MP4"],video_length=frames,fps=10,loop_number=0,closed_loop="R-P",
+            batch_size=16,stride=1,overlap=overlap,interp="Off",interp_x=1,freeinit_enable=False)]}})
     manifest=dict(name=name,payload=payload,status="starting",
         note="Actual original A1111 installation; no LoRA, no Topaz. Landscape control, not byte-identical historical recreation.")
     write_json(a.out/"legacy_manifest.json",manifest)
@@ -122,7 +135,7 @@ def main():
             samplers=request(a.port,"samplers")
             if not any(s["name"]=="DPM++ 2M SDE" for s in samplers):
                 raise RuntimeError("Original sampler unavailable")
-            print("A1111 ready. Rendering original Sidetrack control at 1280x720.",flush=True)
+            print(f"A1111 ready. Rendering {label} at {width}x{height}, seed {seed}, context 16/{overlap}.",flush=True)
             manifest["status"]="rendering";write_json(a.out/"legacy_manifest.json",manifest)
             monitor=threading.Thread(target=monitor_render,args=(a.port,stop,proc,label),daemon=True)
             monitor.start()
@@ -154,7 +167,7 @@ def main():
             with iio2.get_reader(str(dest)) as reader:
                 meta=reader.get_meta_data()
                 count=reader.count_frames()
-                if tuple(meta.get("size",()))!=(1280,720) or count!=100 or abs(float(meta["fps"])-10)>0.1:
+                if tuple(meta.get("size",()))!=(width,height) or count!=frames or abs(float(meta["fps"])-10)>0.1:
                     raise RuntimeError(f"Unexpected legacy output: {meta}, {count} frames")
             manifest.update(status="complete",video=str(dest),frames=count)
             write_json(a.out/"legacy_manifest.json",manifest)

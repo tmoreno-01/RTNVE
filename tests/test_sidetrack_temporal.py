@@ -2,7 +2,8 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"benchmarks"))
-from sidetrack_temporal import TESTS,REGULAR_TESTS,LINEAR_TESTS,windows_for,planned_calls
+from sidetrack_temporal import TESTS,REGULAR_TESTS,LINEAR_TESTS,HIGH_RES_TESTS,latent_shape,windows_for,planned_calls
+from sidetrack_legacy_control import legacy_variant
 class TemporalTests(unittest.TestCase):
     def test_coverage(self):
         for mode in (False,True):
@@ -37,3 +38,23 @@ class TemporalTests(unittest.TestCase):
         self.assertEqual(ref["beta_schedule"],"linear")
         self.assertEqual(ref["num_train_timesteps"],1000)
         self.assertEqual(planned_calls(100,20,False,8),240)
+
+    def test_high_resolution_only_changes_dimensions_and_seed(self):
+        ref=HIGH_RES_TESTS[0]
+        for key,value in LINEAR_TESTS[0].items():
+            if key not in ("name","filename","width","height","seed"):
+                self.assertEqual(ref[key],value)
+        self.assertEqual((ref["width"],ref["height"],ref["seed"]),(1536,864,1889))
+        self.assertEqual(ref["width"]*9,ref["height"]*16)
+        self.assertEqual(latent_shape(ref,100),(1,4,100,108,192))
+        self.assertEqual(latent_shape(LINEAR_TESTS[0],100),(1,4,100,90,160))
+        self.assertEqual(planned_calls(ref["frames"],ref["steps"],False,ref["overlap"]),240)
+
+    def test_both_engines_share_high_resolution_parameters(self):
+        ref=HIGH_RES_TESTS[0]
+        legacy=legacy_variant(high_resolution=True)
+        for key in ("width","height","seed","frames","overlap"):
+            self.assertEqual(legacy[key],ref[key])
+        self.assertEqual(legacy_variant()["overlap"],4)
+        self.assertEqual(legacy_variant(True)["overlap"],8)
+        self.assertEqual(legacy_variant(True)["seed"],114)
