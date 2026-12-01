@@ -30,6 +30,22 @@ HIGH_RES_TESTS=(dict(LINEAR_TESTS[0],name="26B_linear_beta_dense_overlap",
     width=1536,height=864,seed=1889,
     filename="RTNVE_26B_linear_beta_dense_overlap_100f_1536x864_loopRP_cfg5_seed1889.mp4"),)
 
+# Production pairs share prompt, negative conditioning, seed and length across engines.
+FINAL_PROMPTS=(
+    ("sidetrack",SIDETRACK,NEGATIVE,114),
+    ("city_reflections","people walking, blurred faces and smeared body parts, television screens, computer monitors, information displays, taxis and cars driving, crowded traffic, (medium angle view of people walking around new york city, cctv:1.4), shattering, ripping apart, broken glass, torn paper, dark reflections, dense foreground and background","nsfw",731),
+    ("underground","medium angle view of lots of faces all squeezed together in an underground train station, men and women in different outfits, blurred facial features, smeared body parts, crowded commuters, information screens, reflections, shattering, breaking apart in pieces, torn paper, glass fragments, dense background and foreground","nsfw",1223),
+)
+
+def final_preset(pair,engine):
+    if pair not in (1,2,3) or engine not in ("A1111","RTNVE"):
+        raise ValueError("Invalid final pair or engine")
+    theme,prompt,negative,seed=FINAL_PROMPTS[pair-1]
+    name=f"FINAL_{pair:02d}_{engine}"
+    return dict(HIGH_RES_TESTS[0],name=name,source=theme,engine=engine,
+        prompt=prompt,negative=negative,seed=seed,frames=300,
+        filename=f"{name}_seed{seed}_300f_1536x864.mp4")
+
 def latent_shape(ref,frames):
     return (1,4,frames,ref["height"]//8,ref["width"]//8)
 
@@ -157,12 +173,19 @@ def main():
     p.add_argument("--regular-only",action="store_true")
     p.add_argument("--linear-schedule",action="store_true",help="25B: hold 24A constant except the diffusion beta schedule")
     p.add_argument("--high-resolution",action="store_true",help="26B: corrected 25B at native 1536x864, seed1889")
+    p.add_argument("--final-pair",type=int,choices=(1,2,3),help="Render one 300-frame production RTNVE pair member")
     a=p.parse_args()
+    if a.final_pair is not None:
+        if a.regular_only or a.high_resolution:
+            p.error("--final-pair is a separate preset")
+        a.linear_schedule=True
     if a.high_resolution and a.regular_only:
         p.error("--high-resolution cannot be combined with --regular-only")
     if a.high_resolution:
         a.linear_schedule=True
-    refs=HIGH_RES_TESTS if a.high_resolution else (LINEAR_TESTS if a.linear_schedule else (REGULAR_TESTS if a.regular_only else TESTS))
+    refs=(final_preset(a.final_pair,"RTNVE"),) if a.final_pair else (HIGH_RES_TESTS if a.high_resolution else (LINEAR_TESTS if a.linear_schedule else (REGULAR_TESTS if a.regular_only else TESTS)))
+    if a.out is None and a.final_pair:
+        a.out=Path("benchmarks/results/final_300f_pairs")/f"pair_{a.final_pair:02d}"/"RTNVE"
     if a.out is None:
         a.out=Path("benchmarks/results/sidetrack_26_1536/26B" if a.high_resolution else ("benchmarks/results/sidetrack_25_linear" if a.linear_schedule else "benchmarks/results/sidetrack_temporal_100f"))
     for path in (a.checkpoint,a.motion):
@@ -183,6 +206,8 @@ def main():
         manifest["notes"]="25B isolates the SD1.5 AnimateDiff linear beta schedule against 24A. Same seed, 16/8 weighted fusion, sampler, prompt, dimensions and steps. No post-grade."
         if a.high_resolution:
             manifest["notes"]="26B preserves 25B corrected linear betas, weighted 16/8 context, original Sidetrack prompts, CFG5, 20 steps, R-P, 100 frames, 10fps. Native 1536x864 and shared seed1889 only. No resize or grading."
+        if a.final_pair:
+            manifest["notes"]="Production 300-frame render with the unchanged 26B engine: native 1536x864, linear betas, weighted 16/8 context, CFG5, 20 steps, R-P, 10fps. Shared prompt and seed with A1111 pair. No post-grade or resizing."
         manifest["schedule_comparison"]=apply_linear_schedule(pipe)
         write_json(file,manifest)
         write_json(a.out/"schedule_comparison.json",manifest["schedule_comparison"])
@@ -195,6 +220,10 @@ def main():
             print("VALIDATED PROMPT:",plain,flush=True)
     progress_status(a.out,"preflight")
     for ref in refs:
+        for step in range(ref["steps"]):
+            coverage=windows_for(step,ref["frames"],ref["irregular"],ref["overlap"])
+            if set(i for w in coverage for i in w)!=set(range(ref["frames"])):
+                raise RuntimeError("Incomplete full-length context coverage")
         pos,neg=enc[ref["prompt"]]
         probe,_,_=render_pass(pipe,ref,pos,neg,WINDOW,1,lambda i,n:None)
         del probe
@@ -228,6 +257,12 @@ def main():
             destination=out/ref["filename"]
             progress_status(out,"encoding",step=0,total=n)
             decode_to_mp4(pipe,latent,destination,ref["fps"],lambda i,total:progress_status(out,"encoding",step=i,total=total))
+            if a.final_pair:
+                import imageio.v2 as iio
+                with iio.get_reader(str(destination)) as reader:
+                    meta=reader.get_meta_data()
+                    if tuple(meta["size"])!=(ref["width"],ref["height"]) or reader.count_frames()!=n or abs(float(meta["fps"])-ref["fps"])>0.1:
+                        raise RuntimeError("Final MP4 dimensions, frame count or FPS mismatch")
             row.update(video=str(destination),latent_denoising_seconds=seconds,total_seconds=time.monotonic()-started,
                 peak_allocated_gib=peak,unet_forward_calls=count,status="complete")
             write_json(out/"completed_results.json",row)

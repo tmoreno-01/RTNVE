@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from favourite_300_triplet import SIDETRACK,NEGATIVE
 from reference_match_triplet import write_json
-from sidetrack_temporal import HIGH_RES_TESTS
+from sidetrack_temporal import HIGH_RES_TESTS,final_preset
 
 def request(port,path,payload=None,timeout=30):
     data=None if payload is None else json.dumps(payload).encode("utf-8")
@@ -74,8 +74,13 @@ def main():
     p.add_argument("--port",type=int,default=7862)
     p.add_argument("--dense-overlap",action="store_true",help="25A: original A1111 with context16 overlap8")
     p.add_argument("--high-resolution",action="store_true",help="26A: original A1111, native 1536x864, 16/8, seed1889")
+    p.add_argument("--final-pair",type=int,choices=(1,2,3),help="Render one 300-frame production A1111 pair member")
     a=p.parse_args()
+    if a.final_pair and (a.high_resolution or a.dense_overlap):
+        p.error("--final-pair is a separate preset")
     variant=legacy_variant(a.dense_overlap,a.high_resolution)
+    if a.final_pair:
+        variant=dict(final_preset(a.final_pair,"A1111"),label=f"FINAL_{a.final_pair:02d}_A1111")
     label,name=variant["label"],variant["name"]
     width,height,frames,seed,overlap=(variant[k] for k in ("width","height","frames","seed","overlap"))
     exe=a.root/"venv"/"Scripts"/"python.exe"
@@ -86,14 +91,16 @@ def main():
             raise RuntimeError("Diagnostic port already in use. Close other diagnostic server.")
     a.out.mkdir(parents=True,exist_ok=True)
     dest=a.out/f"RTNVE_{name}_sidetrack_{frames}f_{width}x{height}_seed{seed}.mp4"
+    if a.final_pair:
+        dest=a.out/variant["filename"]
     args=[str(exe),"-u",str(a.root/"launch.py"),"--nowebui","--api","--skip-prepare-environment",
           "--xformers","--server-name","127.0.0.1","--port",str(a.port),"--ckpt-dir",str(a.checkpoint.parent)]
     generation_dir=(a.out/"a1111_generated").resolve()
     generation_dir.mkdir(exist_ok=True)
-    payload=dict(prompt=SIDETRACK,negative_prompt=NEGATIVE,seed=seed,steps=20,cfg_scale=5,
+    payload=dict(prompt=variant.get("prompt",SIDETRACK),negative_prompt=variant.get("negative",NEGATIVE),seed=seed,steps=20,cfg_scale=5,
         width=width,height=height,sampler_name="DPM++ 2M SDE",scheduler="Exponential",
         batch_size=1,n_iter=1,styles=[],enable_hr=False,restore_faces=False,
-        save_images=True,send_images=True,
+        save_images=True,send_images=not bool(a.final_pair),
         override_settings=dict(sd_model_checkpoint="cyberrealistic_final.safetensors [2209c07b33]",
             sd_vae="Automatic",CLIP_stop_at_last_layers=1,randn_source="GPU",emphasis="Original",
             outdir_samples=str(generation_dir),outdir_txt2img_samples=str(generation_dir)),
@@ -140,13 +147,14 @@ def main():
             monitor=threading.Thread(target=monitor_render,args=(a.port,stop,proc,label),daemon=True)
             monitor.start()
             try:
-                result=request(a.port,"txt2img",payload,timeout=7200)
+                result=request(a.port,"txt2img",payload,timeout=14400 if a.final_pair else 7200)
             finally:
                 stop.set()
                 monitor.join(timeout=6)
             print(f"[{label}] Generation request finished; validating saved video.",flush=True)
             info=result.get("info","")
             (a.out/"a1111_generation_info.txt").write_text(str(info),encoding="utf-8")
+            # Production saves to disk without returning hundreds of base64 images.
             # AnimateDiff can return an MP4 or save it to its own output tree.
             found=False
             for item in result.get("images",[]):

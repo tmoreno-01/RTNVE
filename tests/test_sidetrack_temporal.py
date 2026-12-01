@@ -2,7 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"benchmarks"))
-from sidetrack_temporal import TESTS,REGULAR_TESTS,LINEAR_TESTS,HIGH_RES_TESTS,latent_shape,windows_for,planned_calls
+from sidetrack_temporal import TESTS,REGULAR_TESTS,LINEAR_TESTS,HIGH_RES_TESTS,final_preset,latent_shape,windows_for,planned_calls
 from sidetrack_legacy_control import legacy_variant
 class TemporalTests(unittest.TestCase):
     def test_coverage(self):
@@ -58,3 +58,24 @@ class TemporalTests(unittest.TestCase):
         self.assertEqual(legacy_variant()["overlap"],4)
         self.assertEqual(legacy_variant(True)["overlap"],8)
         self.assertEqual(legacy_variant(True)["seed"],114)
+
+    def test_final_pairs(self):
+        from favourite_300_triplet import SIDETRACK,NEGATIVE
+        self.assertEqual(final_preset(1,"RTNVE")["prompt"],SIDETRACK)
+        self.assertEqual(final_preset(1,"RTNVE")["negative"],NEGATIVE)
+        names=set()
+        for pair,seed in enumerate((114,731,1223),1):
+            a=final_preset(pair,"A1111")
+            b=final_preset(pair,"RTNVE")
+            for k in ("prompt","negative","seed","frames","width","height","fps","steps","guidance","context","overlap","stride","loop"):
+                self.assertEqual(a[k],b[k])
+            self.assertEqual((b["seed"],b["frames"],b["width"],b["height"]),(seed,300,1536,864))
+            self.assertEqual(latent_shape(b,300),(1,4,300,108,192))
+            self.assertEqual(b["beta_schedule"],"linear")
+            self.assertFalse(b["irregular"])
+            self.assertTrue(b["weighted_temporal_fusion"])
+            self.assertEqual((b["context"],b["overlap"],b["loop"]),(16,8,"R-P"))
+            for step in range(20):
+                self.assertEqual({i for w in windows_for(step,300,False,8) for i in w},set(range(300)))
+            names.update((a["filename"],b["filename"]))
+        self.assertEqual(len(names),6)
