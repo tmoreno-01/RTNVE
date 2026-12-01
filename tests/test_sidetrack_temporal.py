@@ -69,13 +69,14 @@ class TemporalTests(unittest.TestCase):
             b=final_preset(pair,"RTNVE")
             for k in ("prompt","negative","seed","frames","width","height","fps","steps","guidance","context","overlap","stride","loop"):
                 self.assertEqual(a[k],b[k])
-            self.assertEqual((b["seed"],b["frames"],b["width"],b["height"]),(seed,300,1536,864))
-            self.assertEqual(latent_shape(b,300),(1,4,300,108,192))
+            self.assertEqual((b["seed"],b["frames"],b["width"],b["height"]),(seed,300,1280,720))
+            self.assertEqual(latent_shape(b,300),(1,4,300,90,160))
             self.assertEqual(b["beta_schedule"],"linear")
             self.assertFalse(b["irregular"])
             self.assertTrue(b["weighted_temporal_fusion"])
             self.assertEqual((b["context"],b["overlap"],b["loop"]),(16,8,"R-P"))
             for step in range(20):
                 self.assertEqual({i for w in windows_for(step,300,False,8) for i in w},set(range(300)))
+            self.assertTrue(all(r["filename"].endswith("_300f_1280x720.mp4") for r in (a,b)))
             names.update((a["filename"],b["filename"]))
         self.assertEqual(len(names),6)

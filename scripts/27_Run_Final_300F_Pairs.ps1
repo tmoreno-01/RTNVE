@@ -5,7 +5,7 @@ $pythonExe=Join-Path $root ".venv\Scripts\python.exe"
 $old="Z:\ART\AI\2026\AI\SD\NEWTEST\sandboxnew"
 $checkpoint="Z:\ART\AI\2026\AI\SD\STABLE\stable-diffusion-webui\models\Stable-diffusion\cyberrealistic_final.safetensors"
 $motion=Join-Path $old "extensions\sd-webui-animatediff\model\v3_sd15_mm.ckpt"
-$out=Join-Path $root "benchmarks\results\final_300f_pairs"
+$out=Join-Path $root "benchmarks\results\final_300f_pairs_720p"
 foreach ($path in @($pythonExe,$checkpoint,$motion)) {
     if (-not (Test-Path $path -PathType Leaf)) { throw "Missing required file: $path" }
 }
@@ -42,13 +42,14 @@ try {
                 $videoDir=Join-Path $jobDir $name
                 $manifestPath=Join-Path $videoDir "completed_results.json"
             }
-            $video=Join-Path $videoDir ($name+"_seed"+$seed+"_300f_1536x864.mp4")
-            Write-Host "[$job/6] $name | seed $seed | 300 frames | 1536x864 | 16/8" -ForegroundColor Cyan
+            $video=Join-Path $videoDir ($name+"_seed"+$seed+"_300f_1280x720.mp4")
+            Write-Host "[$job/6] $name | seed $seed | 300 frames | 1280x720 | 16/8" -ForegroundColor Cyan
             $done=$false
             if ((Test-Path $manifestPath -PathType Leaf) -and (Test-Path $video -PathType Leaf)) {
                 try {
                     $m=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-                    $done=($m.status -eq "complete" -and $m.frames -eq 300 -and $m.name -eq $name -and (Get-Item -LiteralPath $video).Length -gt 1024)
+                    $dimensionsOK=if ($engine -eq "A1111") { $m.payload.width -eq 1280 -and $m.payload.height -eq 720 -and $m.payload.seed -eq $seed } else { $m.width -eq 1280 -and $m.height -eq 720 -and $m.seed -eq $seed }
+                    $done=($dimensionsOK -and $m.status -eq "complete" -and $m.frames -eq 300 -and $m.name -eq $name -and (Get-Item -LiteralPath $video).Length -gt 1024)
                 } catch { $done=$false }
             }
             if ($done) {

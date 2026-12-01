@@ -42,9 +42,9 @@ def final_preset(pair,engine):
         raise ValueError("Invalid final pair or engine")
     theme,prompt,negative,seed=FINAL_PROMPTS[pair-1]
     name=f"FINAL_{pair:02d}_{engine}"
-    return dict(HIGH_RES_TESTS[0],name=name,source=theme,engine=engine,
+    return dict(LINEAR_TESTS[0],name=name,source=theme,engine=engine,
         prompt=prompt,negative=negative,seed=seed,frames=300,
-        filename=f"{name}_seed{seed}_300f_1536x864.mp4")
+        filename=f"{name}_seed{seed}_300f_1280x720.mp4")
 
 def latent_shape(ref,frames):
     return (1,4,frames,ref["height"]//8,ref["width"]//8)
@@ -185,7 +185,7 @@ def main():
         a.linear_schedule=True
     refs=(final_preset(a.final_pair,"RTNVE"),) if a.final_pair else (HIGH_RES_TESTS if a.high_resolution else (LINEAR_TESTS if a.linear_schedule else (REGULAR_TESTS if a.regular_only else TESTS)))
     if a.out is None and a.final_pair:
-        a.out=Path("benchmarks/results/final_300f_pairs")/f"pair_{a.final_pair:02d}"/"RTNVE"
+        a.out=Path("benchmarks/results/final_300f_pairs_720p")/f"pair_{a.final_pair:02d}"/"RTNVE"
     if a.out is None:
         a.out=Path("benchmarks/results/sidetrack_26_1536/26B" if a.high_resolution else ("benchmarks/results/sidetrack_25_linear" if a.linear_schedule else "benchmarks/results/sidetrack_temporal_100f"))
     for path in (a.checkpoint,a.motion):
@@ -207,7 +207,7 @@ def main():
         if a.high_resolution:
             manifest["notes"]="26B preserves 25B corrected linear betas, weighted 16/8 context, original Sidetrack prompts, CFG5, 20 steps, R-P, 100 frames, 10fps. Native 1536x864 and shared seed1889 only. No resize or grading."
         if a.final_pair:
-            manifest["notes"]="Production 300-frame render with the unchanged 26B engine: native 1536x864, linear betas, weighted 16/8 context, CFG5, 20 steps, R-P, 10fps. Shared prompt and seed with A1111 pair. No post-grade or resizing."
+            manifest["notes"]="Production 300-frame render with the corrected 25B engine: native 1280x720, linear betas, weighted 16/8 context, CFG5, 20 steps, R-P, 10fps. Shared prompt and seed with A1111 pair. No post-grade or resizing."
         manifest["schedule_comparison"]=apply_linear_schedule(pipe)
         write_json(file,manifest)
         write_json(a.out/"schedule_comparison.json",manifest["schedule_comparison"])
